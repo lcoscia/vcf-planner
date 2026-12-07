@@ -2,8 +2,11 @@
 // from ../core (single source of truth); this file only adapts shapes/inputs.
 import { z } from 'zod'
 import {
-  LT,
+  LT_TABLES,
+  SIZING_WORKBOOK_VERSIONS,
+  sizingWorkbookFamily,
   PORTS_DATA,
+  PORTS_VCF_VERSIONS,
   PREREQ_DATA,
   computeSizing,
   findVlanConflicts,
@@ -22,6 +25,9 @@ import { CORPUS, searchCorpus, getById } from './corpus.js'
 // computeSizing requires a fully-populated object, so partial tool calls are
 // deep-merged onto these defaults.
 const SIZING_DEFAULTS = {
+  // Sizing workbook family — selects the lookup tables and the VCF services runtime
+  // worker-node formula (core/sizing.js). Latest by default.
+  workbookVersion: '9.1.2',
   hostCores: 128,
   hostRAM: 1024,
   cpuOverSub: '1',
@@ -80,13 +86,25 @@ const SIZING_DEFAULTS = {
   },
 }
 
+// Default tiers whose names differ between workbook families (9.1.1 renamed / retiered
+// them) — applied only when the caller doesn't pick a size, so an omitted size never
+// lands on a tier that doesn't exist in the chosen version (which would size it as 0
+// or fall back to the smallest tier).
+const VERSION_DEFAULT_SIZES = {
+  '9.1.0': { ssp: 'Include', cloud_proxy: 'Medium' },
+  '9.1.1': { ssp: 'Medium', cloud_proxy: 'Standard' },
+  '9.1.2': { ssp: 'Medium', cloud_proxy: 'Standard' },
+}
+
 function mergeSizing(partial = {}) {
   const p = partial || {}
+  const workbookVersion = sizingWorkbookFamily(p.workbookVersion ?? SIZING_DEFAULTS.workbookVersion)
   return {
     ...SIZING_DEFAULTS,
     ...p,
+    workbookVersion,
     components: { ...SIZING_DEFAULTS.components, ...(p.components || {}) },
-    compSizes: { ...SIZING_DEFAULTS.compSizes, ...(p.compSizes || {}) },
+    compSizes: { ...SIZING_DEFAULTS.compSizes, ...VERSION_DEFAULT_SIZES[workbookVersion], ...(p.compSizes || {}) },
   }
 }
 
@@ -112,6 +130,10 @@ const compSizesSchema = z
   .describe('Per-component size tier selections (e.g. vcenter: "Medium").')
 
 const sizingShape = {
+  workbookVersion: z
+    .enum(SIZING_WORKBOOK_VERSIONS)
+    .optional()
+    .describe('Sizing workbook version family: "9.1.0", "9.1.1" or "9.1.2" (default "9.1.2"). 9.1.1 changed several tables (SSP Medium/Large/XLarge, Cloud Proxy Small/Standard, VCF Ops for Networks XL/XXL) and the VCF services runtime worker-node formula; 9.1.2 rewrote that formula again and makes the vSAN redundancy factor depend on the host count.'),
   hostCores: z.number().optional().describe('Physical CPU cores per host (e.g. 128).'),
   hostRAM: z.number().optional().describe('Physical RAM per host in GB (e.g. 1024).'),
   cpuOverSub: z.string().optional().describe('vCPU:pCPU oversubscription ratio (e.g. "1").'),
@@ -170,7 +192,7 @@ export function registerTools(server) {
     {
       title: 'Calculate VCF Management Domain Sizing',
       description:
-        'Compute VCF 9.1 management-domain sizing (host count, raw/total CPU/RAM/disk, per-host disk, and a full per-component breakdown). Accepts a partial sizing object; unspecified fields fall back to Excel-workbook defaults.',
+        'Compute VCF 9.1 management-domain sizing (host count, raw/total CPU/RAM/disk, per-host disk, and a full per-component breakdown) for the 9.1.0, 9.1.1 or 9.1.2 workbook (workbookVersion, default 9.1.2). Accepts a partial sizing object; unspecified fields fall back to Excel-workbook defaults.',
       inputSchema: sizingShape,
     },
     async (args) => {
@@ -186,8 +208,9 @@ export function registerTools(server) {
     {
       title: 'Lookup Component Specs',
       description:
-        'Return the resource spec (vCPU/RAM/disk) for a VCF component from the lookup tables. For tiered components, pass a size to get one tier, or omit it to get all tiers.',
+        'Return the resource spec (vCPU/RAM/disk) for a VCF component from the lookup tables of a sizing workbook version (default 9.1.2). For tiered components, pass a size to get one tier, or omit it to get all tiers.',
       inputSchema: {
+        workbookVersion: z.enum(SIZING_WORKBOOK_VERSIONS).optional().describe('Sizing workbook version family (default "9.1.2").'),
         component_key: z
           .string()
           .describe('LT key, e.g. "vcenter", "sddc_manager", "nsx_edge".'),
@@ -197,7 +220,8 @@ export function registerTools(server) {
           .describe('Optional size tier, e.g. "Medium", "NSX Edge Large".'),
       },
     },
-    async ({ component_key, size }) => {
+    async ({ component_key, size, workbookVersion }) => {
+      const LT = LT_TABLES[sizingWorkbookFamily(workbookVersion ?? SIZING_DEFAULTS.workbookVersion)]
       const value = LT[component_key]
       if (value === undefined) {
         return ok({
@@ -239,10 +263,13 @@ export function registerTools(server) {
     {
       title: 'List Component Catalog',
       description:
-        'List every component key in the lookup tables, its shape (flat spec, tiered, or scalar/nested), and its available size tiers.',
-      inputSchema: {},
+        'List every component key in the lookup tables of a sizing workbook version (default 9.1.2), its shape (flat spec, tiered, or scalar/nested), and its available size tiers.',
+      inputSchema: {
+        workbookVersion: z.enum(SIZING_WORKBOOK_VERSIONS).optional().describe('Sizing workbook version family (default "9.1.2").'),
+      },
     },
-    async () => {
+    async ({ workbookVersion } = {}) => {
+      const LT = LT_TABLES[sizingWorkbookFamily(workbookVersion ?? SIZING_DEFAULTS.workbookVersion)]
       const isSpec = (o) =>
         o && typeof o === 'object' && ('vcpu' in o || 'ram' in o || 'disk' in o)
       const catalog = Object.entries(LT).map(([key, value]) => {
@@ -268,9 +295,9 @@ export function registerTools(server) {
     {
       title: 'Search Ports & Protocols',
       description:
-        'Filter the VCF 9.x ports/protocols firewall matrix (from ports.broadcom.com) by VCF version, product, port, protocol, direction, and/or a free-text query (matches across all fields). Each row carries vcfVersions (9.0 / 9.1 / 9.1.1) and the product releases.',
+        'Filter the VCF 9.x ports/protocols firewall matrix (from ports.broadcom.com) by VCF version, product, port, protocol, direction, and/or a free-text query (matches across all fields). Each row carries vcfVersions (9.0 / 9.1 / 9.1.1 / 9.1.2) and the product releases.',
       inputSchema: {
-        vcfVersion: z.enum(['9.0', '9.1', '9.1.1']).optional().describe('Only rows that apply to this VCF version (9.1.1 includes the 9.1 rows).'),
+        vcfVersion: z.enum(PORTS_VCF_VERSIONS).optional().describe('Only rows that apply to this VCF version (cumulative: 9.1.1 includes the 9.1 rows, 9.1.2 the 9.1.1 rows).'),
         product: z.string().optional().describe('Filter by product (substring, case-insensitive), e.g. "Avi", "vDefend", "Identity Broker".'),
         port: z.union([z.string(), z.number()]).optional().describe('Filter by exact port number.'),
         protocol: z.string().optional().describe('Filter by protocol, e.g. "TCP", "UDP".'),
@@ -307,9 +334,9 @@ export function registerTools(server) {
     {
       title: 'Compare Ports: VCF 5.2 → 9.x Upgrade',
       description:
-        'Which firewall flows to open, change or close when upgrading VCF 5.2 to VCF 9.1 / 9.1.1. Compares the VCF 5.2 ports (legacy ports.broadcom.com listings of the 5.2 BOM) with the 9.x matrix. Status: added (new in 9.x), changed (same port, new source/destination; `was` = the 5.2 flow), transient (upgrade window only), review (could not be matched automatically), removed (5.2 flow with no 9.x equivalent; `note` = when to close), unchanged. Also returns upgrade pitfalls (paths, new IPs, depot URLs) with sources. Internal/loopback and ICMP flows are excluded unless asked.',
+        'Which firewall flows to open, change or close when upgrading VCF 5.2 to VCF 9.1 / 9.1.1 / 9.1.2. Compares the VCF 5.2 ports (legacy ports.broadcom.com listings of the 5.2 BOM) with the 9.x matrix. Status: added (new in 9.x), changed (same port, new source/destination; `was` = the 5.2 flow), transient (upgrade window only), review (could not be matched automatically), removed (5.2 flow with no 9.x equivalent; `note` = when to close), unchanged. Also returns upgrade pitfalls (paths, new IPs, depot URLs) with sources. Internal/loopback and ICMP flows are excluded unless asked.',
       inputSchema: {
-        targetVersion: z.enum(PORTS_UPGRADE_TARGETS).optional().describe('Target VCF version (default 9.1.1).'),
+        targetVersion: z.enum(PORTS_UPGRADE_TARGETS).optional().describe('Target VCF version (default 9.1.2).'),
         status: z.array(z.enum(PORTS_UPGRADE_STATUSES.map((s) => s.id))).optional().describe('Only these statuses (default: all except unchanged).'),
         product: z.string().optional().describe('Filter by product (substring, case-insensitive; 9.x or 5.2 names, e.g. "Identity Broker", "Aria").'),
         port: z.union([z.string(), z.number()]).optional().describe('Filter by exact port number.'),
@@ -322,7 +349,7 @@ export function registerTools(server) {
     async ({ targetVersion, status, product, port, query, includeInternal, includeIcmp, limit }) => {
       const cap = limit ?? 100
       const lc = (s) => String(s ?? '').toLowerCase()
-      const diff = portsUpgradeDiff({ target: targetVersion ?? '9.1.1', includeInternal, includeIcmp })
+      const diff = portsUpgradeDiff({ target: targetVersion ?? '9.1.2', includeInternal, includeIcmp })
       const wanted = status?.length ? status : PORTS_UPGRADE_STATUSES.map((s) => s.id).filter((s) => s !== 'unchanged')
       let rows = diff.rows.filter((r) => wanted.includes(r.status))
       if (product) rows = rows.filter((r) => lc(r.product).includes(lc(product)))

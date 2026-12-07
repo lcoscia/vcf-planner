@@ -166,7 +166,7 @@ All other components excluded.
 ## Scenario 8 — 9.1.1 VCF Services Runtime worker-node formula (`mcp/test/scenarios.test.js`)
 
 9.1.1 replaced the flat per-size `vcfms_worker_node`/`vcfms_extra_disk` lookup with a
-capacity-driven formula (`vcfmsAggregate911()` in `core/sizing.js`, tables in
+capacity-driven formula (`vcfmsAggregate91x()` in `core/sizing.js`, tables in
 `core/data.js`'s `VCFMS_911`) — see that file's comments for the full transcription.
 This scenario (`workbookVersion: '9.1.1'`, First Instance / High Availability /
 Medium, Log Management and Real-time Metrics both Excluded) is the **only** 9.1.1
@@ -189,3 +189,54 @@ independently re-verified against a live Excel recalculation** — re-run this
 calibration (open the real workbook in Excel, toggle each combo, read
 `Management Domain Sizing`!J22:M23) before trusting those numbers in a customer
 delivery.
+
+v1.5.0 fixed four transcription gaps in the 9.1.1 engine, all read from the 9.1.1
+workbook's own formulas (and checked by an independent re-implementation, see below):
+First Instance Day-0 now includes Identity Broker + Software Depot (C398/D398 — the
+cached default D390 = 32 / D391 = 22 only add up with them); a First Instance with Log
+Management or Real-time Metrics uses the larger per-node worker size (C341:C344 /
+C350:C353: 16/32 or 24/48); Log Management Day-N uses the replica count, not the node
+count (C393/D393); an Additional Instance with Software Depot / Identity Broker adds
+their Day-N CPU/RAM (C395:D396). Scenario 8 is unchanged; Scenario 12 pins the Day-0 fix.
+
+## Scenario 9 — 9.1.2 workbook default state (`mcp/test/scenarios.test.js`)
+
+Same inputs as Scenario 1 with `workbookVersion: '9.1.2'`. Ground truth = cached values
+of `vcf-9.1.1-9.1.2-planning-and-preparation-workbook.xlsx` (v1.9.1.200, 24-Nov-2026) in
+its default state:
+
+| Metric | Value |
+|---|---|
+| `calcRawCPU()` (K32) | 78 |
+| `calcRawRAM()` (L32 / R16) | 220 |
+| `calcRawDisk()` (M32 / R15) | 7647 |
+| `calcHosts()` (R8) | 4 |
+| `calcTotalDisk()` (R20) | 16877 |
+| `calcDiskPerHost()` (R21) | 5626 |
+| `vcfmsAggregate(s)` (J22:M23) | control 3 × {4, 10, 100} + worker 3 × {12, 24}, disk 300 + 3300 → {48, 102, 3600} |
+
+Disk chain: R17 = 7647 + 220 = 7867, R18 = ROUNDUP(7867 × 1.5) = 11801 (vSAN-ESA, 4 hosts),
+R19 = ROUNDUP(11801 × 1.3) = 15342, R20 = ROUNDUP(15342 × 1.1) = 16877, R21 = ROUNDUP(16877 / 3) = 5626.
+
+9.1.2 worker nodes ('Static Reference Tables'!D388:D398, F393:G393, J394): Day-0 (First
+Instance, HA Medium) = 18.8 vCPU / 28.14 GB → D391 = 19, D390 = 29; per-node worker
+12 vCPU / 24 GB minus the 4 vCPU / 8 GB worker overhead → MAX(ROUNDUP(29/16), ROUNDUP(19/8))
+= MAX(2, 3) = 3 workers (no minimum applies without Log Management / Real-time Metrics).
+
+## Scenarios 10–12 — formula-derived (`mcp/test/scenarios.test.js`)
+
+- **10** — 9.1.2 vSAN redundancy factor (R18) follows the computed host count: ESA 6 hosts
+  → 1.25 (R20 = 14064), ESA 7 hosts → 1.5, OSA 5 hosts → 1.33 (R20 = 14965); 9.1.0 / 9.1.1
+  keep the fixed 1.5 / 2.0.
+- **11** — 9.1.2 worker-node combos: First/HA/Medium + Log Management Medium × 3 → 5
+  workers (minimum 5); First/Simple/Small + Log Management Small × 1 → 4 workers of
+  16 vCPU / 32 GB; First/HA/Large without options → MAX + 1 = 4; Additional/HA/Medium +
+  Real-time Metrics → 5.
+- **12** — 9.1.1 First/HA/Small without options → 3 workers (Day-0 fix above).
+
+Every 9.1.1 / 9.1.2 worker-node result was also cross-checked against an independent
+Python re-implementation that reads the lookup tables and the per-node worker formulas
+straight from each workbook (640 combos per version: Instance Model × Availability × Size
+× Log Management size × replicas × Real-time Metrics × Software Depot × Identity Broker,
+0 mismatches). These are still formula-derived — only the default state has a cached
+value in the workbooks.

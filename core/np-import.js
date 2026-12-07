@@ -18,7 +18,7 @@ export function isNetworkPlannerExport(d) {
 }
 
 const STORAGE = { 'vsan-esa':'vSAN-ESA', 'vsan-osa':'vSAN-OSA', 'vmfs':'VMFS on Fibre Channel (FC)', 'nfs':'NFSv3' }
-const VERSION = { '9.1':'9.1.0.0', '9.1.0':'9.1.0.0', '9.1.1':'9.1.1.0' }
+const VERSION = { '9.1':'9.1.0.0', '9.1.0':'9.1.0.0', '9.1.1':'9.1.1.0', '9.1.2':'9.1.2.0' }
 
 // NP vlanName (domain 'Management Domain') -> P&P makeNetFields prefix (+ whether it has a pool)
 const MGMT_VLANS = [

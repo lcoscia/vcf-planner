@@ -19,7 +19,7 @@ export { PORTS_5X_BOM }
 export const PORTS_UPGRADE_FROM = '5.2'
 // Direct 5.2 → 9.1 is the supported path that skips the 9.0-only appliances (fleet management, standalone
 // Identity Broker), so only the 9.1 buckets are offered as targets.
-export const PORTS_UPGRADE_TARGETS = ['9.1', '9.1.1']
+export const PORTS_UPGRADE_TARGETS = ['9.1', '9.1.1', '9.1.2']
 
 export const PORTS_UPGRADE_STATUSES = [
   { id: 'added', label: 'New in 9.x', hint: 'No VCF 5.2 equivalent: open it' },
@@ -135,8 +135,8 @@ export const PORTS_UPGRADE_OVERRIDES = []
 export const PORTS_UPGRADE_NOTES = [
   {
     title: 'Upgrade path',
-    text: 'VCF 5.0 / 5.1 must reach 5.2.x first. 5.2.0–5.2.3 can upgrade directly to 9.1. 5.2.4 cannot go to 9.1.0 (released after it); 5.2.4 → 9.1.1 is reported supported, check the Interoperability Matrix.',
-    refs: [['KB 450972', 'https://knowledge.broadcom.com/external/article/450972'], ['TechDocs: Upgrading to VCF 9.1', 'https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/deployment/upgrading-cloud-foundation.html']],
+    text: 'VCF 5.0 / 5.1 must reach 5.2.x first. 5.2.0–5.2.3 can upgrade directly to 9.1. 5.2.4 cannot go to 9.1.0 (released after it); 5.2.4 → 9.1.1 is reported supported, check the Interoperability Matrix. The VCF 9.1.2 release notes list a direct upgrade from 5.2.x or 9.0.x to 9.1.2, starting with the upgrade of VCF Operations to 9.1.2.',
+    refs: [['VCF 9.1.2 release notes', 'https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/release-notes/vmware-cloud-foundation-9-1-2-0-release-notes.html'], ['KB 450972', 'https://knowledge.broadcom.com/external/article/450972'], ['TechDocs: Upgrading to VCF 9.1', 'https://techdocs.broadcom.com/us/en/vmware-cis/vcf/vcf-9-0-and-later/9-1/deployment/upgrading-cloud-foundation.html']],
   },
   {
     title: 'Downloads leave from new IPs',
@@ -230,7 +230,7 @@ function baseDiff(target) {
 
 // Comparison rows for the UI / MCP. onlyPlan keeps the 9.x rows of components in the plan (the 5.2 side
 // describes what exists today and is always kept); internal / loopback flows and ICMP are hidden by default.
-export function portsUpgradeDiff({ target = '9.1.1', form, sizing, onlyPlan = false, includeInternal = false, includeIcmp = false } = {}) {
+export function portsUpgradeDiff({ target = '9.1.2', form, sizing, onlyPlan = false, includeInternal = false, includeIcmp = false } = {}) {
   if (!PORTS_UPGRADE_TARGETS.includes(target)) throw new Error(`target must be one of ${PORTS_UPGRADE_TARGETS.join(', ')}`)
   const all = baseDiff(target)
   const rows = all.filter(r => {

@@ -32,6 +32,11 @@ test('9.1.1 is cumulative over 9.1', () => {
   for (const r of PORTS_DATA) if (r.vcfVersions.includes('9.1')) assert.ok(r.vcfVersions.includes('9.1.1'))
 })
 
+test('9.1.2 is cumulative over 9.1.1 (populated even before Broadcom tags any 9.1.2 flow)', () => {
+  for (const r of PORTS_DATA) if (r.vcfVersions.includes('9.1.1')) assert.ok(r.vcfVersions.includes('9.1.2'))
+  assert.ok(PORTS_DATA.filter(r => r.vcfVersions.includes('9.1.2')).length >= PORTS_DATA.filter(r => r.vcfVersions.includes('9.1.1')).length)
+})
+
 test('no duplicate rows', () => {
   const keys = PORTS_DATA.map(r => [r.product, r.port, r.protocol, r.source, r.destination, r.direction, r.purpose].join('|'))
   assert.equal(new Set(keys).size, keys.length)
@@ -67,10 +72,11 @@ test('endpoint map only references existing form keys', () => {
 })
 
 test('plan helpers', () => {
+  assert.equal(portsVersionForPlan('9.1.2.0'), '9.1.2')
   assert.equal(portsVersionForPlan('9.1.1.0'), '9.1.1')
   assert.equal(portsVersionForPlan('9.1.0.0'), '9.1')
   assert.equal(portsVersionForPlan('9.0.2.0'), '9.0')
-  assert.equal(portsVersionForPlan(''), '9.1.1')
+  assert.equal(portsVersionForPlan(''), '9.1.2')
   assert.equal(portsProductInPlan('Avi Load Balancer', { aviInclude: 'Exclude' }), false)
   assert.equal(portsProductInPlan('Avi Load Balancer', { aviInclude: 'Include' }), true)
   assert.equal(portsProductInPlan('VMware vDefend', {}, { components: { ssp: true } }), true)
@@ -94,6 +100,8 @@ test('MCP search_ports_protocols filters by vcfVersion', async (t) => {
   assert.equal(r91.total, 0)
   const avi = await call({ vcfVersion: '9.1.1', product: 'avi', limit: 1 })
   assert.ok(avi.total > 0 && avi.results[0].vcfVersions.includes('9.1.1'))
+  const r912 = await call({ vcfVersion: '9.1.2', product: 'Management Services', limit: 1 })
+  assert.ok(r912.total > 0 && r912.results[0].vcfVersions.includes('9.1.2'))
 })
 
 // ─── VCF 5.2 → 9.x upgrade comparison (core/ports-5x.js, built by tools/refresh_ports_legacy.mjs) ───
@@ -178,9 +186,18 @@ test('MCP compare_ports_upgrade', async (t) => {
   registerTools({ registerTool: (name, _def, fn) => { handlers[name] = fn } })
   const call = async args => JSON.parse((await handlers.compare_ports_upgrade(args)).content[0].text)
   const def = await call({})
-  assert.equal(def.target, '9.1.1')
+  assert.equal(def.target, '9.1.2')
   assert.ok(def.total > 0 && !def.results.some(r => r.status === 'unchanged'))
   assert.ok(def.notes.length && def.notes[0].refs[0].url)
   const vcfms = await call({ targetVersion: '9.1', status: ['added'], product: 'Management Services', port: 6443 })
   assert.ok(vcfms.total > 0 && vcfms.results.every(r => r.status === 'added' && r.port === '6443'))
+})
+
+test('NSX 5671/TCP (NSX RPC over AMQP) is kept for 9.1 / 9.1.1 / 9.1.2 (SUPPLEMENTS in tools/refresh_ports.mjs)', () => {
+  const rows = PORTS_DATA.filter(r => r.product === 'NSX' && r.port === '5671' && r.protocol === 'TCP')
+  assert.deepEqual(rows.map(r => r.source).sort(), ['Host Transport Node', 'NSX Edge nodes', 'NSX Manager'])
+  for (const r of rows) {
+    assert.equal(r.destination, 'NSX Manager')
+    for (const v of ['9.1', '9.1.1', '9.1.2']) assert.ok(r.vcfVersions.includes(v), `${r.source} → ${v}`)
+  }
 })

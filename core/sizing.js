@@ -4,15 +4,16 @@
 // or Alpine coupling. Formulas mirror the official Excel "Management Domain Sizing"
 // sheet (rows R8, R15–R21). Verified by mcp/test/scenarios.test.js.
 //
-// Version-aware since 2026-09-03: `s.workbookVersion` ('9.1.0' | '9.1.1', defaults to
-// '9.1.0' when absent) selects which LT_TABLES entry a calculation reads via
+// Version-aware since 2026-09-03: `s.workbookVersion` ('9.1.0' | '9.1.1' | '9.1.2',
+// defaults to '9.1.0' when absent; a full release such as '9.1.2.0' also works) selects which LT_TABLES entry a calculation reads via
 // ltFor(s) — Broadcom changed several sizing constants in 9.1.1 (see core/data.js's
 // LT_TABLES comment) and, for VCF services runtime worker nodes specifically,
-// replaced the whole formula (see vcfmsAggregate911() below).
-import { LT_TABLES, VCFMS_911 } from './data.js'
+// replaced the whole formula (see vcfmsAggregate91x() below, rewritten again in 9.1.2).
+import { LT_TABLES, VCFMS_911, VCFMS_912 } from './data.js'
+import { sizingWorkbookFamily } from './versions.js'
 
 function ltFor(s) {
-  return LT_TABLES[s.workbookVersion] || LT_TABLES['9.1.0']
+  return LT_TABLES[sizingWorkbookFamily(s.workbookVersion)]
 }
 
 // Aggregate VCFMS Control + Worker node specs based on instanceProfileSize
@@ -44,89 +45,136 @@ function vcfmsAggregate910(s) {
   }
 }
 
-// 9.1.1 formula — capacity-driven, replaces the flat lookup entirely. Transcribed
-// from the live Excel formula in 'Management Domain Sizing'!J23:M23 and
-// 'Static Reference Tables'!D388:D391 (verified 2026-09-03 against one real cached
-// scenario — First Instance/High Availability/Medium, Log Mgmt + RTM both Excluded
-// → 2 nodes, 24 vCPU, 48 GB RAM, 3300 GB disk; other combos are formula-derived but
-// not independently re-verified against a live Excel recalculation — see
-// core/data.js's VCFMS_911 comment).
+// 9.1.1+ formula — capacity-driven, replaces the flat lookup entirely. Transcribed
+// from the live Excel formulas in 'Management Domain Sizing'!J23:M23 and
+// 'Static Reference Tables'!C341:C357, D388:D398, F393:G393 and J394 of each
+// workbook (9.1.1 = v1.9.1.101, 9.1.2 = v1.9.1.200). Ground truth: the workbooks'
+// cached default state (First Instance / High Availability / Medium, Log Management
+// and Real-time Metrics Excluded) → 9.1.1: 2 workers / 24 vCPU / 48 GB, 9.1.2:
+// 3 workers / 36 vCPU / 72 GB; other combos are formula-derived (no live Excel
+// recalculation available) — mcp/test/scenarios.test.js pins a few of them.
 //
-// Log Management / Real-time Metrics / Software Depot / Identity Broker no longer
-// get their own separate CPU+RAM line items in 9.1.1 — their capacity need is
-// absorbed into scaling this worker node count (see logMgmtAggregate/
-// rtMetricsAggregate below, which zero out vcpu/ram under '9.1.1' since this
-// function already accounts for them). Their disk usage still adds separately.
-function vcfmsAggregate911(s) {
+//  Day-0  (C398/D398): First Instance sums all 7 platform services (Identity Broker,
+//         Software Depot, SDDC LCM, Salt, Salt RaaS, Telemetry Acceptor, Fleet LCM);
+//         Additional Instance only SDDC LCM + Salt + Telemetry.
+//  Day-N  (C393:D396): Log Management = replicas × per-replica CPU/RAM; Real-time
+//         Metrics per Availability+Size; Software Depot / Identity Broker only for an
+//         Additional Instance with that component included.
+//  Worker size (per node): the table value, overridden for a First Instance —
+//         9.1.1: Log Management or Real-time Metrics included → workerWithOptions;
+//         9.1.2: Log Management included → workerForLogs[size] (F393/G393).
+//  Node count:
+//         9.1.1: MAX( ROUNDUP(ROUNDUP(RAM×1.2)/workerRam) + 1 (except 3 combos),
+//                     ROUNDUP(ROUNDUP(CPU×1.09)/workerCpu) + cpuNodeAdj )
+//         9.1.2: n = MAX( ROUNDUP(ROUNDUP(RAM)/MAX(1, workerRam−8)),
+//                         ROUNDUP(ROUNDUP(CPU)/MAX(1, workerCpu−4)) ), then J394's
+//                minimums (see workerNodes912()).
+//
+// Log Management / Real-time Metrics / Software Depot / Identity Broker don't get their
+// own CPU+RAM line items in 9.1.1+ — their capacity is absorbed into the worker node
+// count (logMgmtAggregate/rtMetricsAggregate below zero out vcpu/ram for ≥ 9.1.1).
+// Their disk still adds separately.
+function vcfmsAggregate91x(s, family) {
+  const V = family === '9.1.2' ? VCFMS_912 : VCFMS_911
+  const LT = LT_TABLES[family]
   const size = s.instanceProfileSize
   const im = s.vcfInstanceModel || 'First Instance'
   const availability = s.clusterModel === 'Simple' ? 'Simple' : 'High Availability'
   const comboKey = `${im}${availability}${size}` // e.g. 'First InstanceHigh AvailabilityMedium'
-  const availSizeKey = `${availability}${size}`  // e.g. 'High AvailabilityMedium' — Day-0/rtm key shape
-
-  const worker = VCFMS_911.worker[comboKey] || VCFMS_911.worker['First InstanceHigh AvailabilityMedium']
-
-  const ctrlNodes = s.clusterModel === 'Simple' ? LT_TABLES['9.1.1'].vcfms_control_nodes['Simple'] : LT_TABLES['9.1.1'].vcfms_control_nodes['High Availability']
-  const ctrlTier = LT_TABLES['9.1.1'].vcfms_control_node[size] || LT_TABLES['9.1.1'].vcfms_control_node['Medium']
-
-  // Day-0 baseline: First Instance sums all 7 fixed platform services; Additional
-  // Instance only sddc_lcm/salt/telemetry (idbroker/software_depot Day-0 CPU/RAM are 0).
-  const dz = VCFMS_911.dayZero
+  const ak = `${availability}${size}`            // e.g. 'High AvailabilityMedium' — Day-0/Day-N key shape
   const first = im !== 'Additional Instance'
-  const day0Cpu = dz.sddc_lcm.cpu[availSizeKey] + dz.salt.cpu[availSizeKey] + dz.telemetry.cpu[availSizeKey]
-    + (first ? dz.salt_raas.cpu[availSizeKey] + dz.fleet.cpu[availSizeKey] : 0)
-  const day0Ram = dz.sddc_lcm.ram[availSizeKey] + dz.salt.ram[availSizeKey] + dz.telemetry.ram[availSizeKey]
-    + (first ? dz.salt_raas.ram[availSizeKey] + dz.fleet.ram[availSizeKey] : 0)
+  const logsOn = !!s.components?.vcf_logs
+  const rtmOn = !!s.components?.realtime_metrics
+  const logsSize = s.compSizes?.vcf_logs
 
-  // Day-N deltas: optional components' capacity contribution
-  const logmanOn = s.components?.vcf_logs
-  const rtmOn = s.components?.realtime_metrics
+  const base = V.worker[comboKey] || V.worker['First InstanceHigh AvailabilityMedium']
+  const ctrlNodes = s.clusterModel === 'Simple' ? LT.vcfms_control_nodes['Simple'] : LT.vcfms_control_nodes['High Availability']
+  const ctrlTier = LT.vcfms_control_node[size] || LT.vcfms_control_node['Medium']
 
+  // Day-0 baseline (C398/D398)
+  const dz = V.dayZero
+  const day0Keys = first
+    ? ['identity_broker', 'software_depot', 'sddc_lcm', 'salt', 'salt_raas', 'telemetry', 'fleet']
+    : ['sddc_lcm', 'salt', 'telemetry']
+  let day0Cpu = 0, day0Ram = 0
+  for (const k of day0Keys) { day0Cpu += dz[k].cpu[ak] || 0; day0Ram += dz[k].ram[ak] || 0 }
+
+  // Day-N deltas (C393:D396)
   let dayNCpu = 0, dayNRam = 0
-  if (logmanOn) {
-    const lm = logMgmtAggregate(s)
-    dayNCpu += lm.nodes * (VCFMS_911.logman.cpu[s.compSizes.vcf_logs] || 0)
-    dayNRam += lm.nodes * (VCFMS_911.logman.ram[s.compSizes.vcf_logs] || 0)
+  if (logsOn) {
+    const { replicas } = logMgmtAggregate(s)
+    dayNCpu += replicas * (V.logman.cpu[logsSize] || 0)
+    dayNRam += replicas * (V.logman.ram[logsSize] || 0)
   }
-  if (rtmOn) {
-    const rtmKey = `${availability}${size}`
-    dayNCpu += VCFMS_911.rtm.cpu[rtmKey] || 0
-    dayNRam += VCFMS_911.rtm.ram[rtmKey] || 0
-  }
-  // Software Depot / Identity Broker Day-N CPU/RAM are 0 in the live formula (disk-only, added below)
+  if (rtmOn) { dayNCpu += V.rtm.cpu[ak] || 0; dayNRam += V.rtm.ram[ak] || 0 }
+  if (!first && s.components?.software_depot) { dayNCpu += dz.software_depot.cpu[ak] || 0; dayNRam += dz.software_depot.ram[ak] || 0 }
+  if (!first && s.components?.identity_broker) { dayNCpu += dz.identity_broker.cpu[ak] || 0; dayNRam += dz.identity_broker.ram[ak] || 0 }
 
-  const ramRequirements = roundUp((dayNRam + day0Ram) * 1.2)
-  const cpuRequirements = roundUp((dayNCpu + day0Cpu) * 1.09)
-  const ramNodes = roundUp(ramRequirements / worker.ram) + (noPlusOneRam(comboKey) ? 0 : 1)
-  const cpuNodes = roundUp(cpuRequirements / worker.cpu) + cpuNodeAdj(comboKey, logmanOn, rtmOn)
-  const workerNodes = Math.max(ramNodes, cpuNodes)
+  // Per-node worker size (C341:C357 / F393:G393)
+  let wCpu = base.cpu, wRam = base.ram
+  if (first && family === '9.1.1' && (logsOn || rtmOn)) {
+    wCpu = V.workerWithOptions.cpu[ak] ?? wCpu
+    wRam = V.workerWithOptions.ram[ak] ?? wRam
+  } else if (first && family === '9.1.2' && logsOn && V.workerForLogs[logsSize]) {
+    wCpu = V.workerForLogs[logsSize].cpu
+    wRam = V.workerForLogs[logsSize].ram
+  }
+
+  let workerNodes
+  if (family === '9.1.2') {
+    const ramReq = roundUp(dayNRam + day0Ram)                                     // D390
+    const cpuReq = roundUp(dayNCpu + day0Cpu)                                     // D391
+    const ramNodes = roundUp(ramReq / Math.max(1, wRam - V.workerOverhead.ram))   // D388
+    const cpuNodes = roundUp(cpuReq / Math.max(1, wCpu - V.workerOverhead.cpu))   // D389
+    workerNodes = workerNodes912({ first, availability, size, logsOn, rtmOn, max: Math.max(ramNodes, cpuNodes) })
+  } else {
+    const ramReq = roundUp((dayNRam + day0Ram) * 1.2)
+    const cpuReq = roundUp((dayNCpu + day0Cpu) * 1.09)
+    const ramNodes = roundUp(ramReq / wRam) + (noPlusOneRam(comboKey) ? 0 : 1)
+    const cpuNodes = roundUp(cpuReq / wCpu) + cpuNodeAdj(comboKey, logsOn, rtmOn)
+    workerNodes = Math.max(ramNodes, cpuNodes)
+  }
 
   // Disk stays the flat per-node-SET table value only — Log Management / Real-time
   // Metrics / Software Depot / Identity Broker disk are NOT added here even though
   // the live Excel formula (M23) bakes their Day-N disk deltas into this same cell.
-  // Reason: this app has always modeled those as separate, independently-toggled
-  // breakdown rows (logMgmtAggregate/rtMetricsAggregate, and the flat
-  // LT.identity_broker/LT.software_depot lines in calcRawDisk) regardless of
-  // workbook version — neither 9.1.0 nor 9.1.1's own summary sheet has separate rows
-  // for them either, so this has always been an app-level modeling choice, not a
-  // literal per-row mirror of Excel. Folding the deltas in here too would double-count
-  // them on top of those existing separate lines.
+  // Reason: this app models those as separate, independently-toggled breakdown rows
+  // (logMgmtAggregate/rtMetricsAggregate, and the flat LT.identity_broker /
+  // LT.software_depot lines in calcRawDisk) regardless of workbook version — folding
+  // the deltas in here too would double-count them.
   return {
-    vcpu: ctrlTier.vcpu*ctrlNodes + worker.cpu*workerNodes,
-    ram:  ctrlTier.ram*ctrlNodes  + worker.ram*workerNodes,
-    disk: ctrlTier.disk*ctrlNodes + worker.disk,
+    vcpu: ctrlTier.vcpu*ctrlNodes + wCpu*workerNodes,
+    ram:  ctrlTier.ram*ctrlNodes  + wRam*workerNodes,
+    disk: ctrlTier.disk*ctrlNodes + base.disk,
     ctrlNodes, workerNodes,
   }
 }
 
-// RAM node-count "+1" exceptions (Static Reference Tables!D388, literal transcription)
+// 9.1.2 final worker count ('Static Reference Tables'!J394, referenced by
+// 'Management Domain Sizing'!J23). `max` = MAX(D388, D389).
+function workerNodes912({ first, availability, size, logsOn, rtmOn, max }) {
+  if (!first) {
+    if (rtmOn) {
+      if (availability === 'Simple') return 3
+      if (size === 'Small') return 4
+      if (size === 'Medium') return 5
+      return max + 1
+    }
+    return availability === 'Simple' ? 1 : max + 1
+  }
+  if (!logsOn && !rtmOn) return size === 'Large' ? max + 1 : max
+  if (size === 'Large') return max
+  return availability === 'Simple' ? Math.max(4, max) : Math.max(5, max)
+}
+
+// 9.1.1 RAM node-count "+1" exceptions (Static Reference Tables!D388, literal transcription)
 function noPlusOneRam(comboKey) {
   return comboKey === 'Additional InstanceSimpleSmall'
     || comboKey === 'First InstanceHigh AvailabilityMedium'
     || comboKey === 'First InstanceSimpleSmall'
 }
 
-// CPU node-count adjustment (Static Reference Tables!D389). Unlike RAM's simple
+// 9.1.1 CPU node-count adjustment (Static Reference Tables!D389). Unlike RAM's simple
 // "+1 except these 3 combos" rule, the CPU formula is a nested IF chain whose
 // default (when nothing below matches) is 0, not 1 — verified by paren-matching the
 // live formula rather than eyeballing it (a flat read looks like a "+1 except..."
@@ -142,7 +190,8 @@ function cpuNodeAdj(comboKey, logmanOn, rtmOn) {
 }
 
 export function vcfmsAggregate(s) {
-  return s.workbookVersion === '9.1.1' ? vcfmsAggregate911(s) : vcfmsAggregate910(s)
+  const family = sizingWorkbookFamily(s.workbookVersion)
+  return family === '9.1.0' ? vcfmsAggregate910(s) : vcfmsAggregate91x(s, family)
 }
 
 // Log Management (Excel "Management Domain Sizing" row 26):
@@ -150,14 +199,14 @@ export function vcfmsAggregate(s) {
 //  disk = replicas × 575 (vRLI disk), same in both versions.
 //  9.1.0: CPU/RAM per node = VCFMS worker tier of the selected size (added on top of VCFMS as a
 //    fully separate line item).
-//  9.1.1: CPU/RAM are 0 here — that capacity is instead folded into vcfmsAggregate911()'s worker
+//  9.1.1+: CPU/RAM are 0 here — that capacity is instead folded into vcfmsAggregate91x()'s worker
 //    node count (see its Day-N deltas) so it isn't double-counted; only disk still adds separately.
 export function logMgmtAggregate(s) {
   const size = s.compSizes.vcf_logs
   const minReplicas = size === 'Small' ? 1 : 3
   const replicas = Math.min(19, Math.max(minReplicas, parseInt(s.logReplicaCount) || minReplicas))
   const nodes = size === 'Large' ? 2 * replicas : replicas
-  if (s.workbookVersion === '9.1.1') {
+  if (sizingWorkbookFamily(s.workbookVersion) !== '9.1.0') {
     return { vcpu: 0, ram: 0, disk: replicas*VCFMS_911.logman.disk[size], nodes, replicas }
   }
   const LT = ltFor(s)
@@ -167,12 +216,12 @@ export function logMgmtAggregate(s) {
 
 // Real-time Metrics (Excel row 29): 2 nodes (Small/Medium Instance Profile) or 3 (Large).
 //  9.1.0: CPU/RAM per node = VCFMS worker tier of the Instance Profile Size, flat 205 GB disk.
-//  9.1.1: CPU/RAM are 0 here (folded into vcfmsAggregate911(), see logMgmtAggregate's note above);
+//  9.1.1+: CPU/RAM are 0 here (folded into vcfmsAggregate91x(), see logMgmtAggregate's note above);
 //    disk stays flat 205.
 export function rtMetricsAggregate(s) {
   const size = s.instanceProfileSize
   const nodes = size === 'Large' ? 3 : 2
-  if (s.workbookVersion === '9.1.1') {
+  if (sizingWorkbookFamily(s.workbookVersion) !== '9.1.0') {
     return { vcpu: 0, ram: 0, disk: VCFMS_911.rtm.disk, nodes }
   }
   const LT = ltFor(s)
@@ -323,11 +372,29 @@ export function calcRawDisk(s) {
 //  R15 Virtual Machine Capacity      = calcRawDisk()
 //  R16 Swap File Requirements        = calcRawRAM()
 //  R17 Interim Total                 = R15 + R16
-//  R18 Redundancy (FTT1)             = ROUNDUP(R17 * (vSAN-ESA ? 1.5 : 2.0))   [vSAN only — FC/NFS skip R18+R19]
+//  R18 Redundancy (FTT1)             = ROUNDUP(R17 * vsanRedundancyFactor(s))   [vSAN only — FC/NFS skip R18+R19]
 //  R19 Host Rebuild + Ops Reserve    = ROUNDUP(R18 * (1 + opsReservePct/100))
 //  R20 Estimated Growth (=calcTotalDisk):
 //      FC/NFS  -> ROUNDUP(R17 * (1 + growthPct/100))
 //      other   -> ROUNDUP(R19 * (1 + growthPct/100))
+// vSAN redundancy factor ('Management Domain Sizing'!R18).
+//  9.1.0 / 9.1.1: vSAN-ESA 1.5, otherwise 2.0 (fixed).
+//  9.1.2: depends on the computed host count (R8, `calculated_mgmt_host_count`):
+//    vSAN-ESA: 3-5 hosts 1.5 (RAID-5 2+1), 6 hosts 1.25 (RAID-5 4+1), >= 7 hosts 1.5 (RAID-6 4+2);
+//    otherwise (OSA): 3-4 hosts 2.0 (RAID-1), >= 5 hosts 1.33 (RAID-5 3+1).
+//  Falls back to the fixed factors while the host count can't be computed (no host specs).
+export function vsanRedundancyFactor(s) {
+  const esa = s.storageType === 'vSAN-ESA'
+  if (sizingWorkbookFamily(s.workbookVersion) === '9.1.2') {
+    const hosts = calcHosts(s)
+    if (typeof hosts === 'number') {
+      if (esa) return hosts >= 7 ? 1.5 : hosts >= 6 ? 1.25 : 1.5
+      return hosts >= 5 ? 1.33 : 2
+    }
+  }
+  return esa ? 1.5 : 2.0
+}
+
 export function calcTotalDisk(s) {
   const r15 = calcRawDisk(s)
   const r16 = calcRawRAM(s)
@@ -336,8 +403,7 @@ export function calcTotalDisk(s) {
   if (isFcOrNfs) {
     return roundUp(r17 * (1 + (s.growthPct||10)/100))
   }
-  const overhead = s.storageType === 'vSAN-ESA' ? 1.5 : 2.0
-  const r18 = roundUp(r17 * overhead)
+  const r18 = roundUp(r17 * vsanRedundancyFactor(s))
   const r19 = roundUp(r18 * (1 + (s.opsReservePct||30)/100))
   return roundUp(r19 * (1 + (s.growthPct||10)/100))
 }

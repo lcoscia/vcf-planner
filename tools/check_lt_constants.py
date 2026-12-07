@@ -7,6 +7,16 @@ official Broadcom workbooks:
   - vcf-9.1.1-planning-and-preparation-workbook.xlsx (v1.9.1.101) for LT_911's
     overrides only (LT_911 = { ...LT_910, <overrides> } — unlisted keys are
     identical to LT_910 by construction and are already covered by that check)
+  - vcf-9.1.1-9.1.2-planning-and-preparation-workbook.xlsx (v1.9.1.200, 24-Nov-2026)
+    for the 9.1.2 family: its Lookup Tables (rows 31-350) must be identical to the
+    9.1.1 workbook's (core/data.js maps LT_TABLES['9.1.2'] to LT_911), LT_911's
+    overrides are re-checked against it, and its subnet mask list (C498:C530)
+
+It also checks the VCF services runtime Day-0 / Day-N tables (VCFMS_911 against
+the 9.1.1 workbook, VCFMS_912 against the 9.1.2 workbook, 'Static Reference
+Tables' rows 368-496) — read from core/data.js through `node` (the objects use
+JS spreads, so they are evaluated rather than parsed); skipped if `node` is not
+on the PATH.
 
 (These tables used to live inline in index.html; they were extracted into the
 shared ES module core/data.js — the single source of truth consumed by both
@@ -32,6 +42,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE_FILE = os.path.join(ROOT, 'core', 'data.js')
 EXCEL_FILE = os.path.join(ROOT, 'vcf-9.1-planning-and-preparation-workbook-25june2026.xlsx')  # v1.9.1.005, 25 Jun 2026
 EXCEL_FILE_911 = os.path.join(ROOT, 'vcf-9.1.1-planning-and-preparation-workbook.xlsx')  # v1.9.1.101
+EXCEL_FILE_912 = os.path.join(ROOT, 'vcf-9.1.1-9.1.2-planning-and-preparation-workbook.xlsx')  # v1.9.1.200, 24 Nov 2026
 
 
 # ---------------------------------------------------------------------------
@@ -55,9 +66,9 @@ def extract_blocks(ws):
     return blocks
 
 
-def extract_subnet_masks(ws):
+def extract_subnet_masks(ws, first_row=320):
     masks = []
-    for row in range(320, 353):
+    for row in range(first_row, first_row + 33):
         c = ws.cell(row=row, column=3).value
         if c is not None:
             masks.append(str(c))
@@ -289,6 +300,47 @@ def compare_vcenter_disk_tiers(expected, actual, problems):
 LT_911_CHANGED_KEYS = {'ssp', 'ssp_license', 'vcfops_proxy', 'vcf_ops_networks', 'vcf_ops_networks_collector', 'vcenter_disk_tiers'}
 
 
+# 'Static Reference Tables' rows (B = key, C = value) of the VCFMS tables, keyed like
+# core/data.js's VCFMS_911/VCFMS_912 (Availability+Size keys; logman keyed by size).
+VCFMS_ROWS = {
+    ('rtm', 'cpu'): (368, 371), ('rtm', 'ram'): (373, 376),
+    ('logman', 'cpu'): (378, 380), ('logman', 'ram'): (383, 385),
+    ('identity_broker', 'cpu'): (418, 421), ('identity_broker', 'ram'): (423, 426),
+    ('software_depot', 'cpu'): (433, 436), ('software_depot', 'ram'): (438, 441),
+    ('salt', 'cpu'): (448, 451), ('salt', 'ram'): (453, 456),
+    ('salt_raas', 'cpu'): (458, 461), ('salt_raas', 'ram'): (463, 466),
+    ('telemetry', 'cpu'): (468, 471), ('telemetry', 'ram'): (473, 476),
+    ('fleet', 'cpu'): (478, 481), ('fleet', 'ram'): (483, 486),
+    ('sddc_lcm', 'cpu'): (488, 491), ('sddc_lcm', 'ram'): (493, 496),
+}
+
+
+def load_vcfms_from_js():
+    import shutil
+    import subprocess
+    if not shutil.which('node'):
+        return None
+    code = ("import('./core/data.js').then(m => console.log(JSON.stringify("
+            "{ '9.1.1': m.VCFMS_911, '9.1.2': m.VCFMS_912 })))")
+    out = subprocess.run(['node', '--input-type=module', '-e', code], cwd=ROOT, capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)
+
+
+def check_vcfms(ws, vcfms, label, problems):
+    ok = True
+    for (name, kind), (r0, r1) in VCFMS_ROWS.items():
+        expected = {str(ws.cell(row=r, column=2).value).strip(): ws.cell(row=r, column=3).value for r in range(r0, r1 + 1)}
+        table = vcfms['dayZero'].get(name) if name not in ('rtm', 'logman') else vcfms[name]
+        actual = (table or {}).get(kind, {})
+        for k, v in expected.items():
+            if actual.get(k) != v:
+                problems.append(f"{label}.{name}.{kind}[{k}]: expected {v}, got {actual.get(k)}")
+                print(f"  ✗ {label}.{name}.{kind}[{k}]: expected {v}, got {actual.get(k)}")
+                ok = False
+    if ok:
+        print(f"  ✓ {label} Day-0 / Day-N tables ({len(VCFMS_ROWS)} tables)")
+
+
 def main():
     if not os.path.exists(EXCEL_FILE):
         print(f"Workbook not found: {EXCEL_FILE}")
@@ -358,6 +410,40 @@ def main():
         compare(expected_911[key], lt_911_overrides.get(key), key, True, problems)
     compare_vcenter_disk_tiers(expected_911['vcenter_disk_tiers'], lt_911_overrides.get('vcenter_disk_tiers'), problems)
 
+    # ── 9.1.2 workbook (v1.9.1.200) ──
+    if not os.path.exists(EXCEL_FILE_912):
+        print(f"Workbook not found: {EXCEL_FILE_912}")
+        print("(it's gitignored — place a copy next to index.html to run this check)")
+        return 2
+    wb912 = openpyxl.load_workbook(EXCEL_FILE_912, data_only=True)
+    ws912 = wb912['Static Reference Tables']
+    blocks912 = extract_blocks(ws912)
+    print(f'\nComparing the 9.1.2 workbook ({os.path.basename(EXCEL_FILE_912)}) against the 9.1.1 one...')
+    if not re.search(r"'9\.1\.2':\s*LT_911\b", source_text):
+        problems.append("LT_TABLES['9.1.2'] is no longer LT_911 — extend this script for a dedicated 9.1.2 table")
+        print("  ✗ LT_TABLES['9.1.2'] is not LT_911")
+    if blocks912 == blocks911:
+        print(f"  ✓ Lookup Tables rows 31-350 identical to 9.1.1 ({len(blocks912)} blocks) — LT_TABLES['9.1.2'] = LT_911 holds")
+    else:
+        for name in sorted(set(blocks911) | set(blocks912)):
+            if blocks911.get(name) != blocks912.get(name):
+                problems.append(f"9.1.2 Lookup Table '{name}' differs from 9.1.1")
+                print(f"  ✗ '{name}': 9.1.1 {blocks911.get(name)} vs 9.1.2 {blocks912.get(name)}")
+    masks912 = extract_subnet_masks(ws912, first_row=498)
+    if masks912 == masks:
+        print(f"  ✓ SUBNET_MASKS match the 9.1.2 workbook (C498:C530, {len(masks912)} entries)")
+    else:
+        problems.append('SUBNET_MASKS mismatch (9.1.2 workbook)')
+        print(f"  ✗ SUBNET_MASKS: 9.1.2 workbook has {masks912}")
+
+    print('\nComparing VCF services runtime tables (VCFMS_911 / VCFMS_912)...')
+    vcfms = load_vcfms_from_js()
+    if vcfms is None:
+        print('  - skipped: `node` not found on PATH')
+    else:
+        check_vcfms(ws911, vcfms['9.1.1'], 'VCFMS_911', problems)
+        check_vcfms(ws912, vcfms['9.1.2'], 'VCFMS_912', problems)
+
     print('\nComparing SUBNET_MASKS (9.1.0 workbook)...')
     if masks == expected_masks:
         print(f"  ✓ SUBNET_MASKS ({len(masks)} entries)")
@@ -375,7 +461,7 @@ def main():
     if problems:
         print(f"FAILED — {len(problems)} divergence(s) found.")
         return 1
-    print("OK — core/data.js LT_910/LT_911/SUBNET_MASKS match both workbooks.")
+    print("OK — core/data.js LT_910/LT_911 (= 9.1.2)/VCFMS_911/VCFMS_912/SUBNET_MASKS match the three workbooks.")
     return 0
 
 

@@ -11,12 +11,15 @@
 // releases — VMware inserts rows mid-sheet as fields are added (confirmed by diffing
 // a real 9.1.0 export against a real 9.1.1 export: the same field can land dozens of
 // rows apart, and the drift isn't a constant offset). So `IMPORT_MAPS` below is keyed
-// by workbook version family ('9.1.0' | '9.1.1'), each with its own `cell:` addresses,
-// independently verified label-by-label against:
+// by workbook version family ('9.1.0' | '9.1.1' | '9.1.2'), each with its own `cell:`
+// addresses, independently verified label-by-label against:
 //   - 9.1.0: a real "vcf-9.1-planning-and-preparation-workbook-25june2026.xlsx" export
 //   - 9.1.1: a real "vcf-9.1.1-planning-and-preparation-workbook.xlsx" export (v1.9.1.101)
-// 'Configure Management Domain' has an identical row layout in both versions, so it's
-// one shared entry list reused by both map versions. Anything not listed here is
+//   - 9.1.2: a real "vcf-9.1.1-9.1.2-planning-and-preparation-workbook.xlsx" export
+//     (v1.9.1.200, 24-Nov-2026 — one workbook for VCF 9.1.1.0 and 9.1.2.0)
+// 'Configure Management Domain' has an identical row layout in 9.1.0 and 9.1.1 (one
+// shared entry list); v1.9.1.200 inserted a "Deploy HCX" row at row 16, shifting every
+// field of that sheet down by one row (CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES_912). Anything not listed here is
 // deliberately NOT mapped rather than guessed — see the "NOT MAPPED" notes below each
 // sheet. applyExcelWorkbook() picks the map version via resolveMapVersion(), which
 // reads the release number out of the 'Version History' sheet (see below).
@@ -30,8 +33,8 @@
 // revision before trusting it.
 // ────────────────────────────────────────────────────────────────────────────
 
-// Shared across every workbook version — 'Configure Management Domain' has an
-// identical row layout in both the 9.1.0 and 9.1.1 exports checked so far.
+// Shared by the 9.1.0 and 9.1.1 maps — 'Configure Management Domain' has an identical
+// row layout in both exports (the 9.1.2 map shifts it, see below).
 const CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES = [
   // SFTP Backup Configuration
   { key: 'sftpHost', cell: 'D22', type: 'text' },
@@ -62,6 +65,25 @@ const CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES = [
   // Deliberately left unmapped until the real input cells for these sections are
   // located and verified the same way as the fields above — do not re-add
   // guessed coordinates here.
+]
+
+// Workbook v1.9.1.200 (9.1.1 + 9.1.2): a "Deploy HCX" row was inserted at row 16 of
+// 'Configure Management Domain', so every entry above moves down exactly one row —
+// verified label-by-label against the real export (e.g. D47 "Template Name", D23 "Host
+// FQDN or IP"). Without this shift a v1.9.1.200 import read the CA password (D46) into
+// caTemplate. Cell addresses rather than the workbook's defined names on purpose:
+// v1.9.1.200 swaps input_ca_organization (D62) / input_ca_organization_unit (D61)
+// relative to the row labels, so the names can't be trusted blindly either.
+const shiftRow = (cell, by) => cell.replace(/\d+$/, n => String(Number(n) + by))
+const CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES_912 =
+  CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES.map(e => ({ ...e, cell: shiftRow(e.cell, 1) }))
+
+// 'VCF & VVF Planning'!J16 (named range vcf_version_chosen) = the workbook's selected VCF
+// version ('9.1.0.0' / '9.1.1.0' / '9.1.2.0'), at the same address in all three exports.
+// type 'vcfVersion': applied only when it looks like a release number (the workbook's
+// own placeholder is "No Version Selected").
+const VCF_AND_VVF_PLANNING_ENTRIES = [
+  { key: 'vcfVersion', cell: 'J16', type: 'vcfVersion' },
 ]
 
 // IMPORT_MAPS: workbook version family -> { sheet name -> list of entries }.
@@ -143,6 +165,7 @@ export const IMPORT_MAPS = {
     ],
 
     'Configure Management Domain': CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES,
+    'VCF & VVF Planning': VCF_AND_VVF_PLANNING_ENTRIES,
   },
 
   // 9.1.1 (v1.9.1.101, "Initial Release") re-flowed 'Deploy Management Domain':
@@ -216,7 +239,17 @@ export const IMPORT_MAPS = {
     ],
 
     'Configure Management Domain': CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES,
+    'VCF & VVF Planning': VCF_AND_VVF_PLANNING_ENTRIES,
   },
+}
+
+// 9.1.2 (v1.9.1.200, covers VCF 9.1.1.0 and 9.1.2.0): 'Deploy Management Domain' keeps
+// the exact 9.1.1 row layout (every mapped cell re-verified label + sample value);
+// 'Configure Management Domain' is shifted by the new "Deploy HCX" row (see above).
+IMPORT_MAPS['9.1.2'] = {
+  'Deploy Management Domain': IMPORT_MAPS['9.1.1']['Deploy Management Domain'],
+  'Configure Management Domain': CONFIGURE_MANAGEMENT_DOMAIN_ENTRIES_912,
+  'VCF & VVF Planning': VCF_AND_VVF_PLANNING_ENTRIES,
 }
 
 // getMappedSheetNames() — small helper for UI/debug surfaces (e.g. "this importer
@@ -288,10 +321,10 @@ function detectWorkbookVersion(workbook) {
 
 // resolveMapVersion(detectedVersion) — classifies a detectWorkbookVersion() string
 // (e.g. "v1.9.1.101 (August-28-2026)") into the IMPORT_MAPS key whose row layout it
-// matches. Broadcom's numbering keeps 9.1.0 releases in the v1.9.1.0xx range and
-// started 9.1.1 at v1.9.1.101 — so the trailing numeric segment reliably tells the
-// two families apart without hardcoding exact version strings (a future v1.9.1.102
-// etc. still resolves correctly). Returns null if it can't parse a version at all
+// matches. Broadcom's numbering keeps 9.1.0 releases in the v1.9.1.0xx range, started
+// 9.1.1 at v1.9.1.101 and the combined 9.1.1/9.1.2 workbook at v1.9.1.200 — so the
+// trailing numeric segment reliably tells the families apart without hardcoding exact
+// version strings (a future v1.9.1.102 / v1.9.1.201 etc. still resolves correctly). Returns null if it can't parse a version at all
 // (missing/unrecognized Version History sheet) — callers should fall back to a
 // default map version in that case, not guess.
 function resolveMapVersion(detectedVersion) {
@@ -301,13 +334,15 @@ function resolveMapVersion(detectedVersion) {
   const segments = m[1].split('.').map(n => parseInt(n, 10))
   const last = segments[segments.length - 1]
   if (Number.isNaN(last)) return null
-  return last >= 100 ? '9.1.1' : '9.1.0'
+  return last >= 200 ? '9.1.2' : last >= 100 ? '9.1.1' : '9.1.0'
 }
 
 // applyExcelWorkbook(workbook, form)
 // workbook: SheetJS-shaped { SheetNames: string[], Sheets: { [name]: WorkSheet } }.
 // form: plain reactive object, MUTATED in place — a matched, non-empty cell wins,
 // but only ever a real value overwrites an existing form field (never blanks it out).
+export { resolveMapVersion, detectWorkbookVersion }
+
 export function applyExcelWorkbook(workbook, form) {
   const detectedVersion = detectWorkbookVersion(workbook)
   // Default to '9.1.0' (the longest-calibrated map) when the version can't be
@@ -369,6 +404,17 @@ export function applyExcelWorkbook(workbook, form) {
       }
 
       const { key, type } = entry
+
+      if (type === 'vcfVersion') {
+        const v = rawValue === undefined || rawValue === null ? '' : normalizeValue(rawValue)
+        if (!/^\d+\.\d+\.\d+\.\d+$/.test(v)) {
+          report.skipped.push({ key, sheet: sheetName, cell, reason: v ? `not a VCF version ("${v}")` : 'empty cell' })
+          continue
+        }
+        form[key] = v
+        report.applied.push({ key, sheet: sheetName, cell, value: v })
+        continue
+      }
 
       if (rawValue === undefined || rawValue === null || rawValue === '') {
         report.skipped.push({ key, sheet: sheetName, cell, reason: 'empty cell' })
