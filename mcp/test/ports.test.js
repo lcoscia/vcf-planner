@@ -192,3 +192,12 @@ test('MCP compare_ports_upgrade', async (t) => {
   const vcfms = await call({ targetVersion: '9.1', status: ['added'], product: 'Management Services', port: 6443 })
   assert.ok(vcfms.total > 0 && vcfms.results.every(r => r.status === 'added' && r.port === '6443'))
 })
+
+test('NSX 5671/TCP (NSX RPC over AMQP) is kept for 9.1 / 9.1.1 / 9.1.2 (SUPPLEMENTS in tools/refresh_ports.mjs)', () => {
+  const rows = PORTS_DATA.filter(r => r.product === 'NSX' && r.port === '5671' && r.protocol === 'TCP')
+  assert.deepEqual(rows.map(r => r.source).sort(), ['Host Transport Node', 'NSX Edge nodes', 'NSX Manager'])
+  for (const r of rows) {
+    assert.equal(r.destination, 'NSX Manager')
+    for (const v of ['9.1', '9.1.1', '9.1.2']) assert.ok(r.vcfVersions.includes(v), `${r.source} → ${v}`)
+  }
+})
