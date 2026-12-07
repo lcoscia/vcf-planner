@@ -204,7 +204,12 @@ const LT_911 = {
   },
 }
 
-export const LT_TABLES = { '9.1.0': LT_910, '9.1.1': LT_911 }
+// 9.1.2 (workbook v1.9.1.200, 24-Nov-2026): the "Static Reference Tables" Lookup Tables
+// (rows 31-350) are identical to 9.1.1 — verified by tools/check_lt_constants.py — so the
+// 9.1.2 family reuses LT_911 as-is. What changed in 9.1.2 is the VCF services runtime
+// worker-node formula + some Day-0 values (VCFMS_912 below) and the vSAN redundancy
+// factor (core/sizing.js's vsanRedundancyFactor()).
+export const LT_TABLES = { '9.1.0': LT_910, '9.1.1': LT_911, '9.1.2': LT_911 }
 // Back-compat alias — only core/sizing.js and tools/check_lt_constants.py import
 // `LT` directly, and both are version-aware now; kept so nothing else that might
 // import it breaks silently.
@@ -253,14 +258,25 @@ export const VCFMS_911 = {
                   ram:{SimpleSmall:2,   'High AvailabilitySmall':2,    'High AvailabilityMedium':3,   'High AvailabilityLarge':6} },
     fleet:      { cpu:{SimpleSmall:2,   'High AvailabilitySmall':2.5,  'High AvailabilityMedium':2.5, 'High AvailabilityLarge':2.5},
                   ram:{SimpleSmall:3,   'High AvailabilitySmall':3.5,  'High AvailabilityMedium':3.5, 'High AvailabilityLarge':3.5} },
-    // Identity Broker / Software Depot Day-0 CPU/RAM are 0 in the live formula.
-    // Their own disk deltas (idbroker_disk/software_depot_disk in the live formula,
-    // Additional-Instance-only) are deliberately NOT reproduced here — this app
-    // already models Identity Broker / Software Depot as separate, independently
-    // toggled breakdown rows (LT.identity_broker / LT.software_depot in
-    // core/sizing.js's calcRawDisk) for both workbook versions; folding the Excel
-    // formula's own delta in here too would double-count it on top of those.
+    // Identity Broker / Software Depot (tables table_idbroker_* / table_software_depot_*):
+    // part of the First Instance Day-0 baseline (C398/D398 sum all 7 services — fixed in
+    // v1.5.0, the 9.1.1 engine used to leave these two out), and a Day-N delta for an
+    // Additional Instance when the component is included (C395:D396). Their disk
+    // deltas (E395/E396) are NOT reproduced here — this app models Identity Broker /
+    // Software Depot disk as separate, independently toggled breakdown rows
+    // (LT.identity_broker / LT.software_depot in core/sizing.js's calcRawDisk);
+    // folding the Excel formula's own delta in here too would double-count it.
+    identity_broker: { cpu:{SimpleSmall:1.5, 'High AvailabilitySmall':3, 'High AvailabilityMedium':5, 'High AvailabilityLarge':10},
+                       ram:{SimpleSmall:2,   'High AvailabilitySmall':5, 'High AvailabilityMedium':5, 'High AvailabilityLarge':20} },
+    software_depot:  { cpu:{SimpleSmall:2,   'High AvailabilitySmall':2, 'High AvailabilityMedium':3, 'High AvailabilityLarge':4},
+                       ram:{SimpleSmall:2,   'High AvailabilitySmall':2, 'High AvailabilityMedium':3, 'High AvailabilityLarge':6} },
   },
+  // Per-node worker size override for a First Instance with Log Management or
+  // Real-time Metrics included ('Static Reference Tables'!C341:C344 / C350:C353 =
+  // IF(AND(logs="Exclude", rtm="Exclude"), <worker table>, <these>)) — keyed by
+  // Availability+Size. Used both for the node count and for K23/L23.
+  workerWithOptions: { cpu:{SimpleSmall:16, 'High AvailabilitySmall':16, 'High AvailabilityMedium':24, 'High AvailabilityLarge':24},
+                       ram:{SimpleSmall:32, 'High AvailabilitySmall':32, 'High AvailabilityMedium':48, 'High AvailabilityLarge':48} },
   // Day-N delta tables (optional components' capacity contribution to node count —
   // NOT added to worker.disk directly, see vcfmsAggregate911()'s comment for why).
   logman: { cpu:{Small:8, Medium:16, Large:32}, ram:{Small:16, Medium:32, Large:64}, disk:{Small:575, Medium:575, Large:575} },
@@ -268,6 +284,32 @@ export const VCFMS_911 = {
   rtm: { cpu:{SimpleSmall:16, 'High AvailabilitySmall':16, 'High AvailabilityMedium':31, 'High AvailabilityLarge':47},
          ram:{SimpleSmall:20, 'High AvailabilitySmall':20, 'High AvailabilityMedium':41, 'High AvailabilityLarge':62},
          disk: 205 },
+}
+
+// 9.1.2 (workbook v1.9.1.200): same structure as VCFMS_911, with
+//  - new Day-0 values for Identity Broker RAM, Software Depot CPU/RAM and Telemetry
+//    Acceptor RAM ('Static Reference Tables'!C423:C441, C473:C476);
+//  - the per-node worker override now depends on Log Management only (F393/G393:
+//    First Instance + Log Management Small -> 16 vCPU / 32 GB, Medium/Large -> 24 / 48;
+//    Real-time Metrics no longer changes the worker size) — see workerForLogs;
+//  - a rewritten node-count formula (no x1.2 / x1.09 factors, per-node overhead of
+//    8 GB RAM / 4 vCPU, minimum node counts) — implemented in core/sizing.js.
+export const VCFMS_912 = {
+  ...VCFMS_911,
+  dayZero: {
+    ...VCFMS_911.dayZero,
+    telemetry:       { cpu: VCFMS_911.dayZero.telemetry.cpu,
+                       ram:{SimpleSmall:0.5, 'High AvailabilitySmall':0.5, 'High AvailabilityMedium':1, 'High AvailabilityLarge':1} },
+    identity_broker: { cpu: VCFMS_911.dayZero.identity_broker.cpu,
+                       ram:{SimpleSmall:2,   'High AvailabilitySmall':5,   'High AvailabilityMedium':9,    'High AvailabilityLarge':24} },
+    software_depot:  { cpu:{SimpleSmall:0.9, 'High AvailabilitySmall':0.9, 'High AvailabilityMedium':1.8,  'High AvailabilityLarge':3},
+                       ram:{SimpleSmall:1.25,'High AvailabilitySmall':1.25,'High AvailabilityMedium':2.64, 'High AvailabilityLarge':5} },
+  },
+  workerWithOptions: undefined,
+  // F393/G393: First Instance with Log Management of this size
+  workerForLogs: { Small:{ cpu:16, ram:32 }, Medium:{ cpu:24, ram:48 }, Large:{ cpu:24, ram:48 } },
+  // H393/I393 "Worker Overhead": reserved per worker node before packing services
+  workerOverhead: { ram: 8, cpu: 4 },
 }
 
 // Canonical subnet mask list (from Static Reference Tables 'table_masks' named range)

@@ -507,11 +507,12 @@
           <div class="bg-white rounded-lg shadow border border-gray-100 p-4 mb-6 flex items-center justify-between">
             <label class="text-sm font-medium text-gray-700">
               Workbook Version
-              <span class="block text-xs text-gray-400">Defaults from the "VCF Version" choice on the VCF &amp; VVF Planning page — override here for a what-if comparison. Broadcom changed several sizing constants (and the VCF Services Runtime worker-node formula) in 9.1.1.</span>
+              <span class="block text-xs text-gray-400">Defaults from the "VCF Version" choice on the VCF &amp; VVF Planning page — override here for a what-if comparison. Broadcom changed several sizing constants (and the VCF Services Runtime worker-node formula) in 9.1.1; 9.1.2 rewrote that formula again and makes the vSAN redundancy factor depend on the host count.</span>
             </label>
             <select x-model="sizing.workbookVersion" @change="syncSizingVersionTiers()" class="w-40">
               <option value="9.1.0">v9.1.0</option>
               <option value="9.1.1">v9.1.1</option>
+              <option value="9.1.2">v9.1.2</option>
             </select>
           </div>
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1158,7 +1159,8 @@
           <div class="p-4 no-print" x-show="pageMissingFromWorkbook(page)">
             <div class="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4 text-sm text-amber-800">
               <span style="color:#C99700;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-3px;flex:none;"><path d="M12 3l9.5 16.5H2.5z"></path><path d="M12 9.5v4.5"></path><path d="M12 17.5h.01"></path></svg></span>
-              This section has no corresponding sheet in the VCF 9.1.1 Planning &amp; Preparation Workbook (present in the 9.1.0 workbook, dropped in 9.1.1) — the underlying VCF feature may still exist, but there's no official Broadcom worksheet backing these fields for 9.1.1. Fill in with care and cross-check against current Broadcom documentation.
+              This section has no corresponding sheet in the VCF 9.1.1 / 9.1.2 Planning &amp; Preparation Workbook (present in the 9.1.0 workbook, dropped in 9.1.1) — the underlying VCF feature may still exist, but there's no official Broadcom worksheet backing these fields for 9.1.1 and later. Fill in with care and cross-check against current Broadcom documentation.
+              <template x-if="page.droppedNote"><span class="block mt-2" x-text="page.droppedNote"></span></template>
             </div>
           </div>
           <div class="p-4">
@@ -1757,6 +1759,13 @@
       <div class="text-base font-bold text-gray-800 mb-3">Version History</div>
       <div class="space-y-3 text-sm">
         <div class="flex gap-4">
+          <span class="font-mono text-xs text-gray-400 shrink-0 w-28">v1.5.0<br><span class="text-gray-300">2026-12-07</span></span>
+          <div class="text-gray-600">
+            <p class="font-semibold text-gray-700">VCF 9.1.2 support (workbook v1.9.1.200)</p>
+            <p><strong>VCF 9.1.2.0</strong> can be picked as VCF Version; fields and sections introduced (or dropped) with 9.1.1 now apply to every later release. The <strong>Sizing</strong> calculator gains a <strong>v9.1.2</strong> workbook version: same lookup tables as 9.1.1, new VCF Services Runtime Day-0 values, the rewritten worker-node formula of the 9.1.1 / 9.1.2 workbook (worker overhead, minimum node counts with Log Management / Real-time Metrics) and a vSAN redundancy factor that depends on the host count (vSAN ESA with 6 hosts 1.25, vSAN OSA from 5 hosts 1.33) — the workbook's default state is reproduced exactly. The 9.1.1 engine was also corrected against its own workbook formulas (First Instance Day-0 now includes Identity Broker and Software Depot, larger workers with Log Management / Real-time Metrics, Log Management counted per replica), so 9.1.1 worker counts change for most non-default combinations. <strong>Excel import</strong> recognises the new workbook (its "Configure Management Domain" sheet moved down one row — the CA template name used to be read from the CA password row) and now imports the selected VCF version. <strong>Ports &amp; Protocols</strong> refreshed from ports.broadcom.com (1691 flows) with a VCF 9.1.2 view (cumulative over 9.1.1 until Broadcom tags 9.1.2-specific flows) and 9.1.2 as default target of the Upgrade from VCF 5.2 view. The <strong>MCP server</strong> sizes with 9.1.2 by default and now honours <code class="bg-gray-100 px-1 rounded text-xs">workbookVersion</code>.</p>
+          </div>
+        </div>
+        <div class="border-t border-gray-100 pt-3 flex gap-4">
           <span class="font-mono text-xs text-gray-400 shrink-0 w-28">v1.4.0<br><span class="text-gray-300">2026-10-30</span></span>
           <div class="text-gray-600">
             <p class="font-semibold text-gray-700">Ports &amp; Protocols — Upgrade from VCF 5.2</p>
@@ -2798,8 +2807,8 @@ function vcfPlanner() {
     // so a version bump only needs updating here. The Version History list further
     // down intentionally keeps each past entry's version number as a literal —
     // those are frozen historical records, not "current version" indicators.
-    appVersion: 'v1.4.0',
-    appUpdated: 'October 30, 2026',
+    appVersion: 'v1.5.0',
+    appUpdated: 'December 7, 2026',
     copyFeedback: '',
     pwVisible: {},
     excelImporting: false,
@@ -2946,7 +2955,8 @@ function vcfPlanner() {
     // (sheet(s) confirmed absent from a later workbook version, e.g. Cross Cloud
     // Mobility / Private AI Ready Infrastructure — present in the 9.1.0 "Planning &
     // Preparation Workbook", zero mentions anywhere in the real 9.1.1 export, diffed
-    // 2026-09-03) and the selected VCF Version falls in that range.
+    // 2026-09-03, still no sheet in the 9.1.1/9.1.2 workbook v1.9.1.200) and the
+    // selected VCF Version falls in that range.
     pageMissingFromWorkbook(page) {
       if (!page.droppedInWorkbook) return false
       const v = this.form.vcfVersion || ''
@@ -3067,10 +3077,10 @@ function vcfPlanner() {
     // Networks gained XL/XXL) — everything else keeps the same option list across
     // versions, so only these 3 keys are branched here.
     sizingSizesByVersion: {
-      'ssp': { '9.1.0': ['Excluded','Include'], '9.1.1': ['Excluded','Medium','Large','XLarge'] },
-      'cloud_proxy': { '9.1.0': ['Small','Medium','Large'], '9.1.1': ['Small','Standard'] },
-      'vcf_ops_networks': { '9.1.0': ['Small','Medium','Large'], '9.1.1': ['Small','Medium','Large','XL','XXL'] },
-      'vcf_ops_networks_collector': { '9.1.0': ['Small','Medium','Large','Extra-Large','Extra-Extra-Large'], '9.1.1': ['Small','Medium','Large','XL','XXL'] },
+      'ssp': { '9.1.0': ['Excluded','Include'], '9.1.1': ['Excluded','Medium','Large','XLarge'], '9.1.2': ['Excluded','Medium','Large','XLarge'] },
+      'cloud_proxy': { '9.1.0': ['Small','Medium','Large'], '9.1.1': ['Small','Standard'], '9.1.2': ['Small','Standard'] },
+      'vcf_ops_networks': { '9.1.0': ['Small','Medium','Large'], '9.1.1': ['Small','Medium','Large','XL','XXL'], '9.1.2': ['Small','Medium','Large','XL','XXL'] },
+      'vcf_ops_networks_collector': { '9.1.0': ['Small','Medium','Large','Extra-Large','Extra-Extra-Large'], '9.1.1': ['Small','Medium','Large','XL','XXL'], '9.1.2': ['Small','Medium','Large','XL','XXL'] },
     },
     sizingSizesFor(comp) {
       const byVersion = this.sizingSizesByVersion[comp.key]
@@ -3091,15 +3101,15 @@ function vcfPlanner() {
       this.save()
     },
     // Maps the global "VCF Version" selection (VCF & VVF Planning page,
-    // form.vcfVersion, e.g. '9.1.1.0') onto the Sizing calculator's workbook-version
-    // family key ('9.1.0' | '9.1.1'). Called on load and whenever form.vcfVersion
+    // form.vcfVersion, e.g. '9.1.2.0') onto the Sizing calculator's workbook-version
+    // family key ('9.1.0' | '9.1.1' | '9.1.2', see Core.sizingWorkbookFamily). Called on load and whenever form.vcfVersion
     // changes (see the init() $watch) so the version you pick at the very start of
     // the workbook is what the calculator uses by default — the Sizing page's own
     // selector can still override it locally afterwards (that override is not
     // persisted back into form.vcfVersion, matching the page's "standalone,
     // doesn't feed other form sections" design).
     syncSizingWorkbookVersion() {
-      this.sizing.workbookVersion = (this.form.vcfVersion || '').startsWith('9.1.1') ? '9.1.1' : '9.1.0'
+      this.sizing.workbookVersion = Core.sizingWorkbookFamily(this.form.vcfVersion)
       this.syncSizingVersionTiers()
     },
     // ─── SIZING CALCULATOR (delegates to ./core/sizing.js — single source of truth) ───
@@ -3834,12 +3844,12 @@ function vcfPlanner() {
     portsUpgradeTargets() {
       return portsUpgradeCache.mod ? portsUpgradeCache.mod.PORTS_UPGRADE_TARGETS : []
     },
-    // Explicit choice, else the matrix version when it is a 9.1 bucket, else 9.1.1.
+    // Explicit choice, else the matrix version when it is a 9.1 bucket, else the latest target.
     portsUpgradeTarget() {
       const targets = this.portsUpgradeTargets()
       if (this.portsUpgrade.target) return this.portsUpgrade.target
       const v = this.portsVersion()
-      return targets.includes(v) ? v : '9.1.1'
+      return targets.includes(v) ? v : (targets[targets.length - 1] || '9.1.2')
     },
     portsUpgradeStatuses() {
       return portsUpgradeCache.mod ? portsUpgradeCache.mod.PORTS_UPGRADE_STATUSES : []

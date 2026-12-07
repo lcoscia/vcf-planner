@@ -2,6 +2,7 @@
 // Field-factory helpers and showWhen/optionsFn closures take the form object as an
 // argument (never Alpine 'this'), so this module is environment-agnostic.
 import { SUBNET_MASKS } from './data.js'
+import { isGe911 } from './versions.js'
 
 function makeNetFields(prefix, label, defVlan, defGw, defCidr, defMtu, hasPool) {
   const f = [
@@ -161,7 +162,7 @@ export const ALL_PAGES = [
         title:'Deployment Selections',
         description:'These selections cascade to control which sections are visible throughout the workbook.',
         fields:[
-          { key:'vcfVersion',      label:'VCF Version',         type:'select', options:['9.1.0.0','9.1.1.0'], sample:'9.1.0.0', required:true, notes:'VCF release version — also drives the Management Domain Sizing calculator\'s and Excel-import\'s workbook-version-specific constants (9.1.1 changed several sizing tables and the VCF Services Runtime worker-node formula).' },
+          { key:'vcfVersion',      label:'VCF Version',         type:'select', options:['9.1.0.0','9.1.1.0','9.1.2.0'], sample:'9.1.0.0', required:true, notes:'VCF release version — also drives the Management Domain Sizing calculator\'s workbook-version-specific constants (9.1.1 changed several sizing tables and the VCF Services Runtime worker-node formula; 9.1.2 rewrote that formula again and made the vSAN redundancy factor depend on the host count) and the default Ports & Protocols version.' },
           { key:'deploymentType',  label:'Product Type',        type:'select',
             options:['VMware Cloud Foundation','VMware vSphere Foundation'],
             sample:'VMware Cloud Foundation', required:true,
@@ -813,7 +814,7 @@ export const ALL_PAGES = [
           // section (verified against the real workbook export — no equivalent row
           // exists anywhere in 9.1.0's sheet)
           { key:'deferredAutogenPassword', label:'Autogenerate Password', type:'toggle', options:['Selected','Unselected'], sample:'Unselected',
-            showWhen:f=>f.vcfOpsAutoMode!=='Exclude'&&f.vcfVersion==='9.1.1.0' },
+            showWhen:f=>f.vcfOpsAutoMode!=='Exclude'&&isGe911(f.vcfVersion) },
         ]
       },
       {
@@ -903,7 +904,7 @@ export const ALL_PAGES = [
     // 2026-09-03) — some AD-related prerequisite text/CA-username fields remain
     // elsewhere in 9.1.1 (Prerequisite Checklist, Configure Management Domain), but
     // this dedicated input sheet itself is gone.
-    droppedInWorkbook: ['9.1.1'],
+    droppedInWorkbook: ['9.1.1', '9.1.2'],
     sections:[
       {
         title:'Active Directory / LDAP Configuration',
@@ -986,9 +987,9 @@ export const ALL_PAGES = [
           // Both new to the 9.1.1 "Deploy Workload Domain" sheet (verified against the
           // real workbook export — absent from 9.1.0's sheet entirely, not just reworded)
           { key:'wldVsanSkipHclPrecheck',  label:'Skip HCL Compatibility Disk Pre-Check', type:'select', options:['Selected','Unselected'], sample:'Unselected',
-            showWhen:f=>f.wldInclude!=='Exclude'&&f.wldStorageType&&f.wldStorageType.startsWith('vSAN')&&f.vcfVersion==='9.1.1.0' },
+            showWhen:f=>f.wldInclude!=='Exclude'&&f.wldStorageType&&f.wldStorageType.startsWith('vSAN')&&isGe911(f.vcfVersion) },
           { key:'wldVsanAllowHclAutoclaim',label:'Allow Auto-Claim of HCL-Incompatible Disks', type:'select', options:['Selected','Unselected'], sample:'Unselected',
-            showWhen:f=>f.wldInclude!=='Exclude'&&f.wldStorageType&&f.wldStorageType.startsWith('vSAN')&&f.vcfVersion==='9.1.1.0' },
+            showWhen:f=>f.wldInclude!=='Exclude'&&f.wldStorageType&&f.wldStorageType.startsWith('vSAN')&&isGe911(f.vcfVersion) },
         ]
       },
       {
@@ -1110,9 +1111,9 @@ export const ALL_PAGES = [
           // Both new to the 9.1.1 "Deploy Cluster" sheet (verified against the real
           // workbook export — absent from 9.1.0's sheet entirely, not just reworded)
           { key:'clusterVsanSkipHclPrecheck',  label:'Skip HCL Compatibility Disk Pre-Check', type:'select', options:['Selected','Unselected'], sample:'Unselected',
-            showWhen:f=>f.clusterInclude==='Include'&&f.clusterStorage&&f.clusterStorage.startsWith('vSAN')&&f.vcfVersion==='9.1.1.0' },
+            showWhen:f=>f.clusterInclude==='Include'&&f.clusterStorage&&f.clusterStorage.startsWith('vSAN')&&isGe911(f.vcfVersion) },
           { key:'clusterVsanAllowHclAutoclaim',label:'Allow Auto-Claim of HCL-Incompatible Disks', type:'select', options:['Selected','Unselected'], sample:'Unselected',
-            showWhen:f=>f.clusterInclude==='Include'&&f.clusterStorage&&f.clusterStorage.startsWith('vSAN')&&f.vcfVersion==='9.1.1.0' },
+            showWhen:f=>f.clusterInclude==='Include'&&f.clusterStorage&&f.clusterStorage.startsWith('vSAN')&&isGe911(f.vcfVersion) },
         ]
       },
       {
@@ -1264,7 +1265,7 @@ export const ALL_PAGES = [
     // calculator's own "Cloud-Based Ransomware Recovery" constant (LT.cloud_ransomware)
     // is unaffected — that lookup table value is identical between both versions'
     // "Static Reference Tables" sheet, only this dedicated planning sheet is gone.
-    droppedInWorkbook: ['9.1.1'],
+    droppedInWorkbook: ['9.1.1', '9.1.2'],
     sections:[
       {
         title:'Cloud-Based DR Configuration',
@@ -1294,7 +1295,11 @@ export const ALL_PAGES = [
     // mentions anywhere in the real 9.1.1 export (diffed 2026-09-03) — the sizing
     // calculator's own "HCX Connector" component (LT.hcx_connector) is unaffected,
     // its value is identical between both versions, only this planning sheet is gone.
-    droppedInWorkbook: ['9.1.1'],
+    // The 9.1.1/9.1.2 workbook (v1.9.1.200) brings back HCX deployment inputs (a
+    // "Deploy HCX" toggle + HCX Manager FQDN / IP under "VCF Operations HCX" on the
+    // Configure Management / Workload Domain sheets), but still no dedicated sheet.
+    droppedInWorkbook: ['9.1.1', '9.1.2'],
+    droppedNote: 'The 9.1.1 / 9.1.2 workbook (v1.9.1.200) has HCX deployment inputs again — a "Deploy HCX" option with HCX Manager FQDN and IP on the Configure Management Domain and Configure Workload Domain sheets — but no dedicated Cross Cloud Mobility sheet: the network profiles and uplink range below have no workbook equivalent.',
     sections:[
       {
         title:'HCX Configuration',
@@ -1331,7 +1336,7 @@ export const ALL_PAGES = [
     showWhen: f => f.deploymentType==='VMware Cloud Foundation',
     // "Private AI Ready Infrastructure" sheet is present in the 9.1.0 workbook, with
     // zero mentions anywhere in the real 9.1.1 export (diffed 2026-09-03).
-    droppedInWorkbook: ['9.1.1'],
+    droppedInWorkbook: ['9.1.1', '9.1.2'],
     sections:[
       {
         title:'Private AI Configuration',

@@ -4,14 +4,18 @@
 // role label → form field map used to show the user's own FQDNs/IPs.
 
 // VCF version buckets a PORTS_DATA row can belong to (row.vcfVersions).
-export const PORTS_VCF_VERSIONS = ['9.0', '9.1', '9.1.1']
+// Each bucket is cumulative over the previous 9.1 one (9.1 ⊂ 9.1.1 ⊂ 9.1.2): Broadcom only
+// tags the flows that changed with a maintenance release (see tools/refresh_ports.mjs).
+export const PORTS_VCF_VERSIONS = ['9.0', '9.1', '9.1.1', '9.1.2']
 
-// Default bucket for a plan: form.vcfVersion '9.1.1.0' → '9.1.1', '9.1.0.0' → '9.1', '9.0.x' → '9.0'.
+// Default bucket for a plan: form.vcfVersion '9.1.2.0' → '9.1.2', '9.1.1.0' → '9.1.1',
+// '9.1.0.0' → '9.1', '9.0.x' → '9.0'; empty or newer → the latest bucket.
 export function portsVersionForPlan(vcfVersion) {
   const v = String(vcfVersion || '')
   if (v.startsWith('9.0')) return '9.0'
   if (v.startsWith('9.1.0')) return '9.1'
-  return '9.1.1'
+  if (v.startsWith('9.1.1')) return '9.1.1'
+  return PORTS_VCF_VERSIONS[PORTS_VCF_VERSIONS.length - 1]
 }
 
 // ============================================================
